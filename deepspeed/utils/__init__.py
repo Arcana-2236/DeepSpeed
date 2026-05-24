@@ -8,7 +8,7 @@ from .comms_logging import get_caller_func
 #from .distributed import init_distributed
 from .init_on_device import OnDevice
 from .groups import *
-from .nvtx import instrument_w_nvtx
+from .nvtx import instrument_w_nvtx, profile_autograd_nvtx, profile_nvtx_range
 # TODO: Move tensor fragment and mixed precision to zero utils
 from .tensor_fragment import tensor_fragment, get_full_hp_param, get_hp_fragment_mapping, fragment_address, get_full_hp_grad, map_to_flat_opt_states
 from .tensor_fragment import safe_get_full_fp32_param, safe_get_full_grad, safe_get_full_optimizer_state

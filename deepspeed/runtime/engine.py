@@ -76,7 +76,7 @@ from deepspeed.runtime.sparse_tensor import SparseTensor
 
 from deepspeed.runtime import lr_schedules
 from deepspeed.utils import groups
-from deepspeed.utils import logger, log_dist, log_dist_once, instrument_w_nvtx
+from deepspeed.utils import logger, log_dist, log_dist_once, instrument_w_nvtx, profile_autograd_nvtx, profile_nvtx_range
 from deepspeed.utils.torch import required_torch_version
 from deepspeed.utils.z3_leaf_module import apply_zero_leaf_module_config
 from deepspeed.utils.timer import NoopTimer, ThroughputTimer, SynchronizedWallClockTimer, \
@@ -128,6 +128,7 @@ from deepspeed.compile.init_z1 import init_z1
 from deepspeed.compile.init_z3 import init_z3
 
 MEMORY_OPT_ALLREDUCE_SIZE = 500000000
+
 
 DeepSpeedOptimizerCallable = \
     Callable[[Union[Iterable[Parameter], Dict[str, Iterable]]], Optimizer]
@@ -2529,16 +2530,21 @@ class DeepSpeedEngine(Module):
 
         with compiled_autograd(self._is_compiled_autograd_enabled, self._compile_kwargs):
             if self.zero_optimization() or not self.amp_enabled():
-                loss.backward(**backward_kwargs)
+                with profile_nvtx_range("ds_engine/loss_backward"):
+                    with profile_autograd_nvtx():
+                        loss.backward(**backward_kwargs)
             elif self.amp_enabled():
                 # AMP requires delaying unscale when inside gradient accumulation boundaries
                 # https://nvidia.github.io/apex/advanced.html#gradient-accumulation-across-iterations
                 delay_unscale = not self.is_gradient_accumulation_boundary()
                 with amp.scale_loss(loss, self.optimizer, delay_unscale=delay_unscale) as scaled_loss:
-                    scaled_loss.backward(**backward_kwargs)
+                    with profile_nvtx_range("ds_engine/loss_backward"):
+                        with profile_autograd_nvtx():
+                            scaled_loss.backward(**backward_kwargs)
 
             # backward_epilogue is not called in a hook when self._support_torch_style_backward is False
-            self._backward_epilogue()
+            with profile_nvtx_range("ds_engine/backward_epilogue"):
+                self._backward_epilogue()
 
         self._running_engine_backward = False
 
@@ -2596,6 +2602,7 @@ class DeepSpeedEngine(Module):
     def clip_fp32_gradients(self):
         clip_grad_norm_(parameters=self.module.parameters(), max_norm=self.gradient_clipping(), mpu=self.mpu)
 
+    @instrument_w_nvtx
     def _take_model_step(self, lr_kwargs, block_eigenvalue={}):
         if self.gradient_clipping() > 0.0:
             if self.torch_autocast_z0_gradscaler:

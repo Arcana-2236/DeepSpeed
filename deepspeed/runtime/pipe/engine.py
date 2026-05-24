@@ -11,7 +11,7 @@ from operator import mul
 import torch
 from deepspeed import comm as dist
 
-from deepspeed.utils import logger
+from deepspeed.utils import logger, profile_nvtx_range
 from deepspeed.utils.timer import ThroughputTimer
 from deepspeed.runtime.bf16_optimizer import BF16_Optimizer
 
@@ -290,14 +290,24 @@ class PipelineEngine(DeepSpeedEngine):
                 dist.all_reduce(grad, group=group)
 
     def _exec_reduce_grads(self):
-        self._force_grad_boundary = True
-        if self.pipeline_enable_backward_allreduce:
-            if self.using_bf16_optimizer:
-                # PP+BF16 work for ZeRO Stage 1
-                self._bf16_reduce_grads()
-            else:
-                self.allreduce_gradients(bucket_size=MEMORY_OPT_ALLREDUCE_SIZE)
-        self._force_grad_boundary = False
+        if self.wall_clock_breakdown():
+            self.timers(BACKWARD_REDUCE_MICRO_TIMER).start()
+            self.timers(BACKWARD_REDUCE_GLOBAL_TIMER).start()
+
+        try:
+            with profile_nvtx_range("ds_pipe/reduce_grads"):
+                self._force_grad_boundary = True
+                if self.pipeline_enable_backward_allreduce:
+                    if self.using_bf16_optimizer:
+                        # PP+BF16 work for ZeRO Stage 1
+                        self._bf16_reduce_grads()
+                    else:
+                        self.allreduce_gradients(bucket_size=MEMORY_OPT_ALLREDUCE_SIZE)
+        finally:
+            self._force_grad_boundary = False
+            if self.wall_clock_breakdown():
+                self.timers(BACKWARD_REDUCE_MICRO_TIMER).stop()
+                self.timers(BACKWARD_REDUCE_GLOBAL_TIMER).stop()
 
     def _bf16_reduce_grads(self):
         self.buffered_allreduce_fallback(grads=None, elements_per_buffer=MEMORY_OPT_ALLREDUCE_SIZE)

@@ -3,6 +3,10 @@
 
 # DeepSpeed Team
 
+import os
+import torch
+from contextlib import contextmanager
+
 from deepspeed.accelerator import get_accelerator
 from deepspeed.runtime.compiler import is_compiling
 
@@ -23,3 +27,24 @@ def instrument_w_nvtx(func):
         return ret_val
 
     return wrapped_fn
+
+
+@contextmanager
+def profile_nvtx_range(name):
+    enabled = os.getenv("ENABLE_NSYS", "0") == "1" and torch.cuda.is_available()
+    if enabled:
+        get_accelerator().range_push(name)
+    try:
+        yield
+    finally:
+        if enabled:
+            get_accelerator().range_pop()
+
+
+@contextmanager
+def profile_autograd_nvtx():
+    if os.getenv("ENABLE_NSYS", "0") == "1":
+        with torch.autograd.profiler.emit_nvtx(record_shapes=False):
+            yield
+    else:
+        yield
